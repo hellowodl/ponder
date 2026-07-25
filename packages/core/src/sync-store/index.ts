@@ -4,6 +4,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gte,
   inArray,
   isNull,
@@ -857,6 +858,70 @@ export const createSyncStore = ({
         transactionSelect[column] = PONDER_SYNC.transactions[column];
       }
 
+      const associatedEventConditions = (
+        blockNumber: PgColumn,
+        transactionIndex: PgColumn,
+      ) => {
+        const conditions: SQL[] = [];
+
+        if (shouldQueryLogs) {
+          conditions.push(
+            exists(
+              qb.raw
+                .select({ blockNumber: PONDER_SYNC.logs.blockNumber })
+                .from(PONDER_SYNC.logs)
+                .where(
+                  and(
+                    eq(PONDER_SYNC.logs.chainId, BigInt(chainId)),
+                    eq(PONDER_SYNC.logs.blockNumber, blockNumber),
+                    eq(PONDER_SYNC.logs.transactionIndex, transactionIndex),
+                    gte(
+                      PONDER_SYNC.logs.blockNumber,
+                      BigInt(logBlockRange.fromBlock),
+                    ),
+                    lte(
+                      PONDER_SYNC.logs.blockNumber,
+                      BigInt(logBlockRange.toBlock),
+                    ),
+                    or(...logFilters.map((filter) => logFilter(filter))),
+                  ),
+                ),
+            ),
+          );
+        }
+
+        if (shouldQueryTraces) {
+          conditions.push(
+            exists(
+              qb.raw
+                .select({ blockNumber: PONDER_SYNC.traces.blockNumber })
+                .from(PONDER_SYNC.traces)
+                .where(
+                  and(
+                    eq(PONDER_SYNC.traces.chainId, BigInt(chainId)),
+                    eq(PONDER_SYNC.traces.blockNumber, blockNumber),
+                    eq(PONDER_SYNC.traces.transactionIndex, transactionIndex),
+                    gte(
+                      PONDER_SYNC.traces.blockNumber,
+                      BigInt(traceBlockRange.fromBlock),
+                    ),
+                    lte(
+                      PONDER_SYNC.traces.blockNumber,
+                      BigInt(traceBlockRange.toBlock),
+                    ),
+                    or(
+                      ...traceFilters.map((filter) => traceFilter(filter)),
+                      ...transferFilters.map((filter) => transferFilter(filter)),
+                    ),
+                  ),
+                ),
+            ),
+          );
+        }
+
+        return or(...conditions);
+      };
+
       const transactionsQuery = qb.raw
         .select(transactionSelect)
         .from(PONDER_SYNC.transactions)
@@ -865,6 +930,12 @@ export const createSyncStore = ({
             eq(PONDER_SYNC.transactions.chainId, BigInt(chainId)),
             gte(PONDER_SYNC.transactions.blockNumber, BigInt(fromBlock)),
             lte(PONDER_SYNC.transactions.blockNumber, BigInt(toBlock)),
+            transactionFilters.length === 0
+              ? associatedEventConditions(
+                  PONDER_SYNC.transactions.blockNumber,
+                  PONDER_SYNC.transactions.transactionIndex,
+                )
+              : undefined,
           ),
         )
         .orderBy(
@@ -895,6 +966,12 @@ export const createSyncStore = ({
             eq(PONDER_SYNC.transactionReceipts.chainId, BigInt(chainId)),
             gte(PONDER_SYNC.transactionReceipts.blockNumber, BigInt(fromBlock)),
             lte(PONDER_SYNC.transactionReceipts.blockNumber, BigInt(toBlock)),
+            transactionFilters.length === 0
+              ? associatedEventConditions(
+                  PONDER_SYNC.transactionReceipts.blockNumber,
+                  PONDER_SYNC.transactionReceipts.transactionIndex,
+                )
+              : undefined,
           ),
         )
         .orderBy(
