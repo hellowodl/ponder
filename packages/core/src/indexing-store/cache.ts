@@ -1,12 +1,16 @@
 import {
+  and,
+  eq,
   getTableColumns,
   getTableName,
   isTable,
   or,
   sql,
+  type Column,
+  type SQL,
   type Table,
 } from "drizzle-orm";
-import { getTableConfig } from "drizzle-orm/pg-core";
+import { getTableConfig, PgArray, PgEnumColumn } from "drizzle-orm/pg-core";
 import copy from "pg-copy-streams";
 import type { QB } from "@/database/queryBuilder.js";
 import { getPrimaryKeyColumns } from "@/drizzle/index.js";
@@ -53,6 +57,10 @@ export type IndexingCache = {
     key: object;
   }) => Row | null | Promise<Row | null>;
   /**
+   * Loads uncached entries for `table` with `keys` in batches.
+   */
+  getMany: (params: { table: Table; keys: readonly object[] }) => Promise<void>;
+  /**
    * Sets the entry for `table` with `key` to `row`.
    */
   set: (params: {
@@ -90,6 +98,22 @@ export type IndexingCache = {
 const SAMPLING_RATE = 10;
 const PREDICTION_THRESHOLD = 0.25;
 const LOW_BATCH_THRESHOLD = 20;
+const LOAD_BATCH_SIZE = 1_000;
+
+const getColumnType = (column: Column): SQL => {
+  if (column instanceof PgArray) {
+    const size = typeof column.size === "number" ? column.size : "";
+    return sql`${getColumnType(column.baseColumn)}${sql.raw(`[${size}]`)}`;
+  }
+  if (column instanceof PgEnumColumn) {
+    return column.enum.schema
+      ? sql`${sql.identifier(column.enum.schema)}.${sql.identifier(
+          column.enum.enumName,
+        )}`
+      : sql`${sql.identifier(column.enum.enumName)}`;
+  }
+  return sql.raw(column.getSQLType());
+};
 
 /**
  * Database row.
@@ -500,6 +524,108 @@ export const createIndexingCache = ({
         endClock(),
       );
       return result;
+    },
+    async getMany({ table, keys }) {
+      const tableCache = cache.get(table)!;
+      if (tableCache.isCacheComplete) return;
+
+      const missing = new Map<CacheKey, object>();
+
+      for (const key of keys) {
+        const ck = getCacheKey(table, key, primaryKeyCache);
+        if (
+          updateBuffer.get(table)!.has(ck) ||
+          insertBuffer.get(table)!.has(ck) ||
+          tableCache.cache.has(ck) ||
+          missing.has(ck)
+        ) {
+          continue;
+        }
+
+        tableCache.diskReads++;
+        tableCache.spillover.add(ck);
+        missing.set(ck, key);
+      }
+
+      if (missing.size === 0) return;
+
+      const endClock = startClock();
+      const primaryKeyCount = primaryKeyCache.get(table)!.length;
+      const batchSize = Math.min(
+        LOAD_BATCH_SIZE,
+        Math.floor(
+          common.options.databaseMaxQueryParameters / (primaryKeyCount + 1),
+        ),
+      );
+      const entries = Array.from(missing);
+
+      for (let i = 0; i < entries.length; i += batchSize) {
+        const batch = entries.slice(i, i + batchSize);
+        const primaryKeys = primaryKeyCache.get(table)!;
+        const inputAlias = "__ponder_keys";
+        const cacheKeyColumn = "__ponder_cache_key";
+        const keyColumns = primaryKeys.map((_, index) => `key_${index}`);
+        const input = sql`(values ${sql.join(
+          batch.map(
+            ([ck, key]) =>
+              sql`(${sql.param(ck)}, ${sql.join(
+                primaryKeys.map(([js, column]) =>
+                  sql`${sql.param(
+                    (key as Row)[js],
+                    column,
+                  )}::${getColumnType(column)}`,
+                ),
+                sql`, `,
+              )})`,
+          ),
+          sql`, `,
+        )}) as ${sql.identifier(inputAlias)} (${sql.identifier(
+          cacheKeyColumn,
+        )}, ${sql.join(
+          keyColumns.map((column) => sql.identifier(column)),
+          sql`, `,
+        )})`;
+        const results = await qb.wrap((db) =>
+          db
+            .select({
+              cacheKey: sql<string>`${sql.identifier(
+                inputAlias,
+              )}.${sql.identifier(cacheKeyColumn)}`,
+              row: table,
+            })
+            .from(table)
+            .innerJoin(
+              input,
+              and(
+                ...primaryKeys.map(([, column], index) =>
+                  eq(
+                    column,
+                    sql`${sql.identifier(inputAlias)}.${sql.identifier(
+                      keyColumns[index]!,
+                    )}`,
+                  ),
+                ),
+              ),
+            ),
+        );
+        const resultsPerKey = new Map<CacheKey, Row>();
+
+        for (const { cacheKey, row } of results) {
+          resultsPerKey.set(cacheKey, row);
+        }
+
+        for (const [ck] of batch) {
+          tableCache.cache.set(ck, resultsPerKey.get(ck) ?? null);
+        }
+      }
+
+      common.metrics.ponder_indexing_cache_query_duration.observe(
+        {
+          table: getTableName(table),
+          method: "load",
+        },
+        endClock(),
+      );
     },
     set({ table, key, row: _row, isUpdate }) {
       const row = normalizeRow(table, _row, isUpdate);

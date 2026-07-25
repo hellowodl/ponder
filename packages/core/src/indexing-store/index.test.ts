@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { pgTable } from "drizzle-orm/pg-core";
 import { toBytes, zeroAddress } from "viem";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { ALICE } from "@/_test/constants.js";
 import {
   context,
@@ -274,6 +274,122 @@ test("insert", async () => {
       address: "0x0000000000000000000000000000000000000001",
       balance: 32n,
     });
+  });
+});
+
+test("insert batches cold-cache primary key lookups", async () => {
+  const schema = {
+    account: onchainTable("account", (p) => ({
+      address: p.hex().primaryKey(),
+      balance: p.bigint().notNull(),
+    })),
+  };
+  const { database } = await setupDatabaseServices({
+    schemaBuild: { schema },
+  });
+  const indexingCache = createIndexingCache({
+    common: context.common,
+    schemaBuild: { schema },
+    crashRecoveryCheckpoint: undefined,
+    eventCount: {},
+  });
+  const indexingStore = createIndexingStore({
+    common: context.common,
+    schemaBuild: { schema },
+    indexingCache,
+    indexingErrorHandler,
+  });
+  const values = Array.from({ length: 1_001 }, (_, index) => ({
+    address: `0x${index.toString(16).padStart(40, "0")}` as const,
+    balance: BigInt(index),
+  }));
+  values.push(values[0]!);
+  indexingCache.invalidate();
+  const querySpy = vi.spyOn(database.userQB.$client, "query");
+
+  await database.userQB.transaction(async (tx) => {
+    indexingCache.qb = tx;
+    indexingStore.qb = tx;
+
+    const result = await indexingStore.db
+      .insert(schema.account)
+      .values(values)
+      .onConflictDoNothing();
+
+    expect(result).toHaveLength(1_002);
+    expect(result[1_001]).toBe(null);
+  });
+
+  const selectQueries = querySpy.mock.calls.filter(([query]) => {
+    const text =
+      typeof query === "string"
+        ? query
+        : (query as { text: string }).text;
+    return text.startsWith("select") && text.includes('from "account"');
+  });
+  expect(selectQueries).toHaveLength(2);
+});
+
+test("insert batch associates canonicalized and enum primary keys", async () => {
+  const status = onchainEnum("AccountStatus", ["Active", "Inactive"]);
+  const schema = {
+    status,
+    account: onchainTable("account", (p) => ({
+      id: p.uuid().primaryKey(),
+      balance: p.bigint().notNull(),
+    })),
+    membership: onchainTable("membership", () => ({
+      status: status().primaryKey(),
+      balance: status().notNull(),
+    })),
+  };
+  const { database } = await setupDatabaseServices({
+    schemaBuild: { schema },
+  });
+  const indexingCache = createIndexingCache({
+    common: context.common,
+    schemaBuild: { schema },
+    crashRecoveryCheckpoint: undefined,
+    eventCount: {},
+  });
+  const indexingStore = createIndexingStore({
+    common: context.common,
+    schemaBuild: { schema },
+    indexingCache,
+    indexingErrorHandler,
+  });
+
+  await database.userQB.transaction(async (tx) => {
+    indexingCache.qb = tx;
+    indexingStore.qb = tx;
+
+    await indexingStore.db.insert(schema.account).values({
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      balance: 1n,
+    });
+    await indexingStore.db.insert(schema.membership).values({
+      status: "Active",
+      balance: "Active",
+    });
+    await indexingCache.flush();
+    indexingCache.clear();
+    indexingCache.invalidate();
+
+    const result = await indexingStore.db
+      .insert(schema.account)
+      .values([
+        { id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", balance: 2n },
+      ])
+      .onConflictDoNothing();
+
+    expect(result).toEqual([null]);
+
+    const enumResult = await indexingStore.db
+      .insert(schema.membership)
+      .values([{ status: "Active", balance: "Inactive" }])
+      .onConflictDoNothing();
+
+    expect(enumResult).toEqual([null]);
   });
 });
 
