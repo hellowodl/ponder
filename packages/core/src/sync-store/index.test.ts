@@ -1194,6 +1194,57 @@ test("getRpcRequestResults()", async () => {
   `);
 });
 
+test("getRpcRequestResults() queries sparse block ranges by request hash", async () => {
+  const { database, syncStore } = await setupDatabaseServices();
+  const querySpy = vi.spyOn(database.syncQB.$client, "query");
+  const requests = Array.from({ length: 101 }, (_, index) => ({
+    method: "eth_getBlockByNumber" as const,
+    params: [`0x${(index * 1_000).toString(16)}`, false] as [
+      `0x${string}`,
+      boolean,
+    ],
+  }));
+
+  await syncStore.getRpcRequestResults({ requests, chainId: 1 });
+
+  const queries = querySpy.mock.calls.map(([query, params]) =>
+    typeof query === "string"
+      ? { text: query, values: params }
+      : (query as { text: string; values: unknown[] }),
+  );
+  const rpcQuery = queries.find(({ text }) =>
+    text.includes('from "ponder_sync"."rpc_request_results"'),
+  );
+
+  expect(rpcQuery).toBeDefined();
+  expect(rpcQuery!.text).toContain('"request_hash" in');
+  expect(rpcQuery!.text).not.toContain('"block_number" >=');
+});
+
+test("getRpcRequestResults() queries dense block ranges by block number", async () => {
+  const { database, syncStore } = await setupDatabaseServices();
+  const querySpy = vi.spyOn(database.syncQB.$client, "query");
+  const requests = Array.from({ length: 101 }, (_, index) => ({
+    method: "eth_getBlockByNumber" as const,
+    params: [`0x${index.toString(16)}`, false] as [`0x${string}`, boolean],
+  }));
+
+  await syncStore.getRpcRequestResults({ requests, chainId: 1 });
+
+  const queries = querySpy.mock.calls.map(([query, params]) =>
+    typeof query === "string"
+      ? { text: query, values: params }
+      : (query as { text: string; values: unknown[] }),
+  );
+  const rpcQuery = queries.find(({ text }) =>
+    text.includes('from "ponder_sync"."rpc_request_results"'),
+  );
+
+  expect(rpcQuery).toBeDefined();
+  expect(rpcQuery!.text).toContain('"block_number" >=');
+  expect(rpcQuery!.text).not.toContain('"request_hash" in');
+});
+
 test("getEventBlockData() pagination with multiple filters", async () => {
   const { syncStore } = await setupDatabaseServices();
 

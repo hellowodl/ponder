@@ -1274,8 +1274,8 @@ export const createSyncStore = ({
     getRpcRequestResults: async ({ requests, chainId }, context) => {
       if (requests.length === 0) return [];
 
-      // Optimized fast path for high number of `requests` using a range of block numbers
-      // rather than querying each request individually.
+      // Use a block range for large, dense request batches. Sparse block ranges can
+      // contain far more cached results than requested, so query those by hash.
 
       const blockNumbersByRequest: (number | undefined)[] = new Array(
         requests.length,
@@ -1305,10 +1305,11 @@ export const createSyncStore = ({
         (blockNumber): blockNumber is number => blockNumber !== undefined,
       );
 
-      if (blockNumbers.length > 100) {
-        const minBlockNumber = Math.min(...blockNumbers);
-        const maxBlockNumber = Math.max(...blockNumbers);
+      const minBlockNumber = Math.min(...blockNumbers);
+      const maxBlockNumber = Math.max(...blockNumbers);
+      const blockRange = maxBlockNumber - minBlockNumber + 1;
 
+      if (blockNumbers.length > 100 && blockRange <= blockNumbers.length * 2) {
         const nonBlockRequestHashes = requestHashes.filter(
           (_, i) => blockNumbersByRequest[i] === undefined,
         );
