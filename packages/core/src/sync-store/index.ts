@@ -1493,9 +1493,26 @@ const addressFilter = (
     | TransactionFilter["fromAddress"]
     | TransactionFilter["toAddress"],
   column: PgColumn,
+  event?: { blockNumber: PgColumn; chainId: PgColumn },
 ): SQL => {
-  // `factory` filtering is handled in-memory
-  if (isAddressFactory(address)) return sql`true`;
+  if (isAddressFactory(address)) {
+    if (event === undefined) return sql`true`;
+
+    // Factories are stored without the runtime-only identity fields. Joining
+    // through `factories` preserves the full factory identity (including its
+    // discovery range) rather than mixing children from similar factories.
+    const { id: _id, sourceId: _sourceId, ...factory } = address;
+    return sql`exists (
+      select 1
+      from ${PONDER_SYNC.factoryAddresses}
+      inner join ${PONDER_SYNC.factories}
+        on ${PONDER_SYNC.factories.id} = ${PONDER_SYNC.factoryAddresses.factoryId}
+      where ${PONDER_SYNC.factories.factory} = ${factory}
+        and ${PONDER_SYNC.factoryAddresses.chainId} = ${event.chainId}
+        and ${PONDER_SYNC.factoryAddresses.address} = ${column}
+        and ${PONDER_SYNC.factoryAddresses.blockNumber} <= ${event.blockNumber}
+    )`;
+  }
   if (Array.isArray(address)) return inArray(column, address);
   if (typeof address === "string") return eq(column, address);
   return sql`true`;
@@ -1553,7 +1570,12 @@ export const logFilter = (filter: LogFilter): SQL => {
     }
   }
 
-  conditions.push(addressFilter(filter.address, PONDER_SYNC.logs.address));
+  conditions.push(
+    addressFilter(filter.address, PONDER_SYNC.logs.address, {
+      blockNumber: PONDER_SYNC.logs.blockNumber,
+      chainId: PONDER_SYNC.logs.chainId,
+    }),
+  );
 
   return and(...conditions)!;
 };
@@ -1582,8 +1604,18 @@ export const transactionFilter = (filter: TransactionFilter): SQL => {
 export const transferFilter = (filter: TransferFilter): SQL => {
   const conditions: SQL[] = [];
 
-  conditions.push(addressFilter(filter.fromAddress, PONDER_SYNC.traces.from));
-  conditions.push(addressFilter(filter.toAddress, PONDER_SYNC.traces.to));
+  conditions.push(
+    addressFilter(filter.fromAddress, PONDER_SYNC.traces.from, {
+      blockNumber: PONDER_SYNC.traces.blockNumber,
+      chainId: PONDER_SYNC.traces.chainId,
+    }),
+  );
+  conditions.push(
+    addressFilter(filter.toAddress, PONDER_SYNC.traces.to, {
+      blockNumber: PONDER_SYNC.traces.blockNumber,
+      chainId: PONDER_SYNC.traces.chainId,
+    }),
+  );
 
   if (filter.includeReverted === false) {
     conditions.push(isNull(PONDER_SYNC.traces.error));
@@ -1595,8 +1627,18 @@ export const transferFilter = (filter: TransferFilter): SQL => {
 export const traceFilter = (filter: TraceFilter): SQL => {
   const conditions: SQL[] = [];
 
-  conditions.push(addressFilter(filter.fromAddress, PONDER_SYNC.traces.from));
-  conditions.push(addressFilter(filter.toAddress, PONDER_SYNC.traces.to));
+  conditions.push(
+    addressFilter(filter.fromAddress, PONDER_SYNC.traces.from, {
+      blockNumber: PONDER_SYNC.traces.blockNumber,
+      chainId: PONDER_SYNC.traces.chainId,
+    }),
+  );
+  conditions.push(
+    addressFilter(filter.toAddress, PONDER_SYNC.traces.to, {
+      blockNumber: PONDER_SYNC.traces.blockNumber,
+      chainId: PONDER_SYNC.traces.chainId,
+    }),
+  );
 
   if (filter.includeReverted === false) {
     conditions.push(isNull(PONDER_SYNC.traces.error));
