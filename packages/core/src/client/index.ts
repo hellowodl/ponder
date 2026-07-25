@@ -22,13 +22,14 @@ import { getLiveQueryChannelName } from "@/drizzle/onchain.js";
 import type { Schema } from "@/internal/types.js";
 import type { ReadonlyDrizzle } from "@/types/db.js";
 import {
-  type PromiseWithResolvers,
-  promiseWithResolvers,
-} from "@/utils/promiseWithResolvers.js";
-import {
   getSQLQueryRelations,
   validateAllowableSQLQuery,
 } from "@/utils/sql-parse.js";
+import {
+  createLiveQueryState,
+  type LiveQueryState,
+  refreshLiveQuery,
+} from "./live-query.js";
 
 type QueryString = string;
 type QueryResult = unknown;
@@ -104,7 +105,6 @@ export const client = ({
   const dialect: PgDialect = session.dialect;
   const driver = globalThis.PONDER_DATABASE.driver;
 
-  const perTableResolver = new Map<string, PromiseWithResolvers<void>>();
   const perViewTables = new Map<string, Set<string>>();
 
   /** `true` if the app is indexing live blocks. */
@@ -130,16 +130,13 @@ export const client = ({
 
   const cache = new Map<QueryString, WeakRef<Promise<unknown>>>();
   const perQueryReferences = new Map<QueryString, Set<string>>();
+  const liveQueries = new Map<QueryString, LiveQueryState<QueryWithTypings>>();
 
   const registry = new FinalizationRegistry<QueryString>((queryString) => {
     // Note: When a cache entry is garbage collected, delete the key from `perQueryReferences`.
     cache.delete(queryString);
     perQueryReferences.delete(queryString);
   });
-
-  for (const table of tableNames) {
-    perTableResolver.set(table, promiseWithResolvers<void>());
-  }
 
   const parseViewPromise = (async () => {
     const unresolvedViewRelations = new Map<string, Set<string>>();
@@ -219,11 +216,6 @@ export const client = ({
         }
       }
 
-      for (const table of tables) {
-        perTableResolver.get(table)!.resolve();
-        perTableResolver.set(table, promiseWithResolvers<void>());
-      }
-
       if (invalidQueryCount > 0) {
         globalThis.PONDER_COMMON.logger.debug({
           msg: "Updated live queries",
@@ -231,6 +223,8 @@ export const client = ({
           query_count: invalidQueryCount,
         });
       }
+
+      invalidateLiveQueries(tables);
     });
   } else {
     (async () => {
@@ -296,11 +290,6 @@ export const client = ({
                 }
               }
 
-              for (const table of tables) {
-                perTableResolver.get(table)!.resolve();
-                perTableResolver.set(table, promiseWithResolvers<void>());
-              }
-
               if (invalidQueryCount > 0) {
                 globalThis.PONDER_COMMON.logger.debug({
                   msg: "Updated live queries",
@@ -308,6 +297,8 @@ export const client = ({
                   query_count: invalidQueryCount,
                 });
               }
+
+              invalidateLiveQueries(tables);
             });
 
             client.on("error", async (error) => {
@@ -362,8 +353,36 @@ export const client = ({
     }
   };
 
-  return createMiddleware(async (c, next) => {
+  const createArtifact = async (result: unknown) => {
+    const serialized = JSON.stringify(result);
     const crypto = await import(/* webpackIgnore: true */ "node:crypto");
+    return {
+      hash: crypto
+        .createHash("MD5")
+        .update(serialized)
+        .digest("hex")
+        .slice(0, 10),
+      serialized,
+    };
+  };
+
+  const refresh = (
+    state: LiveQueryState<QueryWithTypings>,
+    invalidated: boolean,
+  ) =>
+    refreshLiveQuery(state, invalidated, getQueryResult, createArtifact, () => {
+      liveQueries.delete(state.queryString);
+    });
+
+  const invalidateLiveQueries = (tables: string[]) => {
+    for (const state of liveQueries.values()) {
+      if (tables.some((table) => state.referencedTables.has(table))) {
+        void refresh(state, true);
+      }
+    }
+  };
+
+  return createMiddleware(async (c, next) => {
     await parseViewPromise;
 
     if (c.req.path === "/sql/db") {
@@ -435,8 +454,6 @@ export const client = ({
         return c.text("Maximum number of live queries reached", 503);
       }
 
-      liveQueryCount++;
-
       c.header("Content-Type", "text/event-stream");
       c.header("Cache-Control", "no-cache");
       c.header("Connection", "keep-alive");
@@ -466,84 +483,57 @@ export const client = ({
         }
       }
 
-      let result: QueryResult;
-      if (cache.has(queryString)) {
-        const resultRef = cache.get(queryString)!.deref();
+      let state = liveQueries.get(queryString);
+      if (state === undefined) {
+        state = createLiveQueryState({
+          queryString,
+          query,
+          referencedTables,
+        });
+        liveQueries.set(queryString, state);
+      }
+      state.subscribers++;
+      liveQueryCount++;
+      await refresh(state, false);
 
-        if (resultRef === undefined) {
-          cache.delete(queryString);
-          const resultPromise = getQueryResult(query);
-          cache.set(queryString, new WeakRef(resultPromise));
-          perQueryReferences.set(queryString, referencedTables);
-          registry.register(resultPromise, queryString);
-          result = await resultPromise;
-        } else {
-          result = await resultRef;
-        }
-      } else {
-        const resultPromise = getQueryResult(query);
-        cache.set(queryString, new WeakRef(resultPromise));
-        perQueryReferences.set(queryString, referencedTables);
-        registry.register(resultPromise, queryString);
-        result = await resultPromise;
+      if (state.error !== undefined) {
+        state.subscribers--;
+        liveQueryCount--;
+        if (state.subscribers === 0) liveQueries.delete(queryString);
+        state.error.stack = undefined;
+        return c.text(state.error.message, 500);
       }
 
-      let resultHash = crypto
-        .createHash("MD5")
-        // @ts-expect-error
-        .update(JSON.stringify(result.rows))
-        .digest("hex")
-        .slice(0, 10);
+      let resultHash = state.artifact!.hash;
+      let version = state.version;
 
       return streamSSE(c, async (stream) => {
+        let isClosed = false;
         stream.onAbort(() => {
+          if (isClosed) return;
+          isClosed = true;
+          state.subscribers--;
           liveQueryCount--;
+          if (state.subscribers === 0 && state.refresh === undefined) {
+            liveQueries.delete(queryString);
+          }
         });
 
         while (stream.closed === false && stream.aborted === false) {
-          await Promise.race(
-            Array.from(referencedTables).map(
-              (relation) => perTableResolver.get(relation)!.promise,
-            ),
-          );
+          const resolver = state.resolver;
+          if (state.version === version) await resolver.promise;
+          version = state.version;
 
-          try {
-            let resultPromise: Promise<unknown>;
-            if (cache.has(queryString)) {
-              const resultRef = cache.get(queryString)!.deref();
-
-              if (resultRef === undefined) {
-                cache.delete(queryString);
-                resultPromise = getQueryResult(query);
-                cache.set(queryString, new WeakRef(resultPromise));
-                perQueryReferences.set(queryString, referencedTables);
-                registry.register(resultPromise, queryString);
-              } else {
-                resultPromise = resultRef;
-              }
-            } else {
-              resultPromise = getQueryResult(query);
-              cache.set(queryString, new WeakRef(resultPromise));
-              perQueryReferences.set(queryString, referencedTables);
-              registry.register(resultPromise, queryString);
-            }
-
-            const result = await resultPromise;
-
-            const _resultHash = crypto
-              .createHash("MD5")
-              // @ts-expect-error
-              .update(JSON.stringify(result.rows))
-              .digest("hex")
-              .slice(0, 10);
-
-            if (_resultHash === resultHash) continue;
-            resultHash = _resultHash;
-
-            await stream.writeSSE({ data: JSON.stringify(result) });
-          } catch {
+          if (state.error !== undefined) {
             stream.abort();
+            continue;
           }
+
+          const artifact = state.artifact!;
+          if (artifact.hash === resultHash) continue;
+          resultHash = artifact.hash;
+
+          await stream.writeSSE({ data: artifact.serialized });
         }
       });
     }
