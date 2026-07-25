@@ -189,6 +189,13 @@ export const createIndexingStore = ({
                   const ponderRows = [];
                   for (const value of ponderValues) {
                     checkTableAccess(table, "insert", value, chainId);
+                  }
+                  await indexingCache.getMany({
+                    table,
+                    keys: ponderValues,
+                  });
+
+                  for (const value of ponderValues) {
                     const row = await indexingCache.get({ table, key: value });
 
                     if (row) {
@@ -242,6 +249,13 @@ export const createIndexingStore = ({
                     const ponderRows: Row[] = [];
                     for (const value of userValues) {
                       checkTableAccess(table, "insert", value, chainId);
+                    }
+                    await indexingCache.getMany({
+                      table,
+                      keys: userValues,
+                    });
+
+                    for (const value of userValues) {
                       const ponderRowUpdate = await indexingCache.get({
                         table,
                         key: value,
@@ -378,7 +392,16 @@ export const createIndexingStore = ({
                     const ponderRows = [];
                     for (const value of ponderValues) {
                       checkTableAccess(table, "insert", value, chainId);
+                    }
 
+                    if (qb.$dialect === "pglite") {
+                      await indexingCache.getMany({
+                        table,
+                        keys: ponderValues,
+                      });
+                    }
+
+                    for (const value of ponderValues) {
                       if (qb.$dialect === "pglite") {
                         const row = await indexingCache.get({
                           table,
