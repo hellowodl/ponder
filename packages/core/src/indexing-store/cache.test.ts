@@ -169,6 +169,77 @@ test("flush() update", async () => {
   });
 });
 
+test("flush() delete", async () => {
+  const schema = {
+    account: onchainTable("account", (p) => ({
+      address: p.hex().primaryKey(),
+      balance: p.bigint().notNull(),
+    })),
+  };
+
+  const { database } = await setupDatabaseServices({
+    schemaBuild: { schema },
+  });
+  const indexingCache = createIndexingCache({
+    common: context.common,
+    schemaBuild: { schema },
+    crashRecoveryCheckpoint: undefined,
+    eventCount: {},
+  });
+  const indexingStore = createIndexingStore({
+    common: context.common,
+    schemaBuild: { schema },
+    indexingCache,
+    indexingErrorHandler,
+  });
+
+  await database.userQB.transaction(async (tx) => {
+    indexingCache.qb = tx;
+    indexingStore.qb = tx;
+
+    await indexingStore.db
+      .insert(schema.account)
+      .values({ address: ALICE, balance: 1n });
+    await indexingStore.db
+      .insert(schema.account)
+      .values({ address: BOB, balance: 2n });
+    await indexingCache.flush();
+
+    expect(
+      await indexingStore.db.delete(schema.account, { address: ALICE }),
+    ).toBe(true);
+    expect(
+      await indexingStore.db.delete(schema.account, { address: zeroAddress }),
+    ).toBe(false);
+    expect(
+      await indexingStore.db.delete(schema.account, { address: ALICE }),
+    ).toBe(false);
+
+    await indexingStore.db
+      .update(schema.account, { address: BOB })
+      .set({ balance: 3n });
+    expect(
+      await indexingStore.db.delete(schema.account, { address: BOB }),
+    ).toBe(true);
+
+    await indexingStore.db
+      .insert(schema.account)
+      .values({ address: zeroAddress, balance: 4n });
+    expect(
+      await indexingStore.db.delete(schema.account, { address: zeroAddress }),
+    ).toBe(true);
+
+    await indexingStore.db
+      .insert(schema.account)
+      .values({ address: ALICE.toUpperCase() as `0x${string}`, balance: 5n });
+
+    await indexingCache.flush();
+
+    const rows = await tx.wrap((db) => db.select().from(schema.account));
+    expect(rows).toEqual([{ address: ALICE, balance: 5n }]);
+  });
+});
+
 test("flush() recovers error", async () => {
   if (context.databaseConfig.kind !== "postgres") {
     return;
