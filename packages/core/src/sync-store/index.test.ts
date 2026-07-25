@@ -1036,7 +1036,7 @@ test("getFilterBlockRange() merges filter and pagination bounds", () => {
   ).toEqual({ fromBlock: 20, toBlock: 90 });
 });
 
-test("getEventData() applies one block range to logs and traces queries", async () => {
+test("getEventData() applies per-filter block ranges to logs and traces", async () => {
   const { database, syncStore } = await setupDatabaseServices();
   const querySpy = vi.spyOn(database.syncQB.$client, "query");
 
@@ -1065,12 +1065,14 @@ test("getEventData() applies one block range to logs and traces queries", async 
   );
 
   expect(logsQuery).toBeDefined();
-  expect(logsQuery!.text.match(/"block_number" >=/g)).toHaveLength(1);
-  expect(logsQuery!.text.match(/"block_number" <=/g)).toHaveLength(1);
-  expect(logsQuery!.values).toEqual(expect.arrayContaining([10n, 90n]));
+  expect(logsQuery!.text.match(/"block_number" >=/g)).toHaveLength(3);
+  expect(logsQuery!.text.match(/"block_number" <=/g)).toHaveLength(3);
+  expect(logsQuery!.values).toEqual(
+    expect.arrayContaining([10n, 80n, 20n, 90n]),
+  );
   expect(tracesQuery).toBeDefined();
-  expect(tracesQuery!.text.match(/"block_number" >=/g)).toHaveLength(1);
-  expect(tracesQuery!.text.match(/"block_number" <=/g)).toHaveLength(1);
+  expect(tracesQuery!.text.match(/"block_number" >=/g)).toHaveLength(2);
+  expect(tracesQuery!.text.match(/"block_number" <=/g)).toHaveLength(2);
   expect(tracesQuery!.values).toEqual(expect.arrayContaining([30n, 70n]));
 });
 
