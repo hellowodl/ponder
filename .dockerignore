@@ -1,0 +1,7 @@
+.git
+**/.ponder
+**/dist
+**/node_modules
+benchmark/cache-flush/.cache
+benchmark/cache-flush/.data
+benchmark/cache-flush/results/runs
