@@ -1,6 +1,30 @@
 name: ponder-cache-flush-benchmark
 
 services:
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:nightly@sha256:cb13c57554029de9e155642a2ed119b74bfc239a8d218353fabcbf8da2123a78
+    environment:
+      FOUNDRY_DISABLE_NIGHTLY_WARNING: "true"
+    entrypoint: ["anvil"]
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8545"
+      - --chain-id
+      - "31337"
+      - --disable-block-gas-limit
+    cpus: "2.0"
+    mem_limit: 2g
+    pids_limit: 256
+    ports:
+      - "127.0.0.1:${ANVIL_PORT:-8545}:8545"
+    healthcheck:
+      test: ["CMD-SHELL", "cast block-number --rpc-url http://127.0.0.1:8545"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
   postgres:
     image: postgres:17-bookworm
     environment:
@@ -23,7 +47,7 @@ services:
     mem_limit: 4g
     pids_limit: 256
     ports:
-      - "${POSTGRES_PORT:-55432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ponder -d ponder"]
       interval: 1s
@@ -37,16 +61,17 @@ services:
       context: ../..
       dockerfile: benchmark/cache-flush/Dockerfile
     depends_on:
+      anvil:
+        condition: service_healthy
       postgres:
         condition: service_healthy
     env_file:
       - .data/benchmark.env
     environment:
-      DATABASE_URL: postgresql://ponder:ponder@127.0.0.1:${POSTGRES_PORT:-55432}/ponder
+      DATABASE_URL: postgresql://ponder:ponder@postgres:5432/ponder
       PONDER_CACHE_BYTES: "1073741824"
       PONDER_MAX_THREADS: "2"
-      PONDER_RPC_URL_31337: http://127.0.0.1:8545
-    network_mode: host
+      PONDER_RPC_URL_31337: http://anvil:8545
     command:
       - node
       - packages/core/dist/esm/bin/ponder.js
@@ -57,6 +82,8 @@ services:
       - benchmark
       - --hostname
       - 0.0.0.0
+      - --port
+      - "42069"
       - --log-format
       - json
       - --log-level
@@ -64,6 +91,8 @@ services:
     cpus: "2.0"
     mem_limit: 4g
     pids_limit: 256
+    ports:
+      - "127.0.0.1:${PONDER_PORT:-42069}:42069"
     restart: "no"
 
 volumes:

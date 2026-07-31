@@ -1,13 +1,13 @@
 # Cache flush/COPY benchmark results
 
-This report is generated from one cold sync and one warm sync of 60,000 locally generated events. PostgreSQL and Ponder were each limited to 2 vCPU and 4 GiB RAM.
+This report is generated from one cold sync and one warm sync of 60,000 locally generated events. Anvil, PostgreSQL, and Ponder ran as separate containers on a private Compose network. PostgreSQL and Ponder were each limited to 2 vCPU and 4 GiB RAM; Anvil was limited to 2 vCPU and 2 GiB RAM.
 
 ## Exact measurements
 
 | Run | Wall | Index | Flush | COPY path | PostgreSQL COPY | Commit wall | PostgreSQL COMMIT | Persistence share |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| cold | 4,174.8 ms | 205.62 ms | 410.33 ms | 305 ms | 236.77 ms | 1.59 ms | 0.28 ms | 66.3% |
-| warm | 1,593.4 ms | 203.65 ms | 461.07 ms | 359.11 ms | 269.14 ms | 1.7 ms | 0.29 ms | 69.0% |
+| cold | 4,018.5 ms | 214.24 ms | 424.54 ms | 326.85 ms | 241.46 ms | 1.17 ms | 0.24 ms | 65.8% |
+| warm | 1,560.6 ms | 204.16 ms | 433.47 ms | 315.14 ms | 231.58 ms | 1.27 ms | 0.23 ms | 67.7% |
 
 ![Measured historical transform time](measured-breakdown.svg)
 
@@ -15,7 +15,7 @@ The cold run starts with an empty database and fills both the application schema
 
 ## Parallel next-batch projection
 
-The warm run completed 10 flush batches. If indexing batch N+1 begins when batch N starts flushing, using an immutable read-only view of N's pre-flush store, the ideal double-buffered makespan is 488.37 ms versus 677.17 ms for the measured serial transform. That is a projected 1.39× speedup and 188.8 ms saved (27.9%).
+The warm run completed 10 flush batches. If indexing batch N+1 begins when batch N starts flushing, using an immutable read-only view of N's pre-flush store, the ideal double-buffered makespan is 460.27 ms versus 648.9 ms for the measured serial transform. That is a projected 1.41× speedup and 188.64 ms saved (29.1%).
 
 ![Warm-sync scaling projection](projected-scaling.svg)
 

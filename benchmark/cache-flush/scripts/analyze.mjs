@@ -217,7 +217,7 @@ const csv = [
 
 const report = `# Cache flush/COPY benchmark results
 
-This report is generated from one cold sync and one warm sync of ${warmSummary.events.toLocaleString("en-US")} locally generated events. PostgreSQL and Ponder were each limited to 2 vCPU and 4 GiB RAM.
+This report is generated from one cold sync and one warm sync of ${warmSummary.events.toLocaleString("en-US")} locally generated events. Anvil, PostgreSQL, and Ponder ran as separate containers on a private Compose network. PostgreSQL and Ponder were each limited to 2 vCPU and 4 GiB RAM; Anvil was limited to 2 vCPU and 2 GiB RAM.
 
 ## Exact measurements
 

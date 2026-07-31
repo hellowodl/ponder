@@ -5,25 +5,20 @@ BENCHMARK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPOSITORY_ROOT="$(cd "$BENCHMARK_DIR/../.." && pwd)"
 DATA_DIR="$BENCHMARK_DIR/.data"
 RUNS_DIR="$BENCHMARK_DIR/results/runs"
-RPC_URL="http://127.0.0.1:8545"
+RPC_URL="http://127.0.0.1:${ANVIL_PORT:-8545}"
 PRIVATE_KEY="${PRIVATE_KEY:-ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}"
 EVENT_COUNT="${EVENT_COUNT:-60000}"
 EMIT_BATCH_SIZE="${EMIT_BATCH_SIZE:-3000}"
 export EVENT_COUNT
 
 COMPOSE=(docker compose --project-directory "$BENCHMARK_DIR" -f "$BENCHMARK_DIR/docker-compose.yml")
-ANVIL_PID=""
 
 cleanup() {
-  "${COMPOSE[@]}" stop ponder postgres >/dev/null 2>&1 || true
-  if [[ -n "$ANVIL_PID" ]]; then
-    kill "$ANVIL_PID" >/dev/null 2>&1 || true
-    wait "$ANVIL_PID" >/dev/null 2>&1 || true
-  fi
+  "${COMPOSE[@]}" stop ponder postgres anvil >/dev/null 2>&1 || true
 }
 trap cleanup EXIT INT TERM
 
-for command in anvil cast docker forge node pnpm; do
+for command in cast docker forge node pnpm; do
   command -v "$command" >/dev/null || {
     echo "Missing $command. Enter the environment with 'direnv allow' or 'nix develop'." >&2
     exit 1
@@ -31,20 +26,17 @@ for command in anvil cast docker forge node pnpm; do
 done
 
 mkdir -p "$DATA_DIR" "$RUNS_DIR"
+printf 'PONDER_CONTRACT_ADDRESS=0x0000000000000000000000000000000000000000\nPONDER_END_BLOCK=0\n' >"$DATA_DIR/benchmark.env"
 "${COMPOSE[@]}" down --volumes --remove-orphans
 
-anvil \
-  --host 0.0.0.0 \
-  --port 8545 \
-  --chain-id 31337 \
-  --disable-block-gas-limit \
-  >"$DATA_DIR/anvil.log" 2>&1 &
-ANVIL_PID=$!
+"${COMPOSE[@]}" up -d anvil postgres
 
 for _ in $(seq 1 100); do
   if cast block-number --rpc-url "$RPC_URL" >/dev/null 2>&1; then break; fi
   sleep 0.1
 done
+cast block-number --rpc-url "$RPC_URL" >/dev/null
+sleep 0.2
 cast block-number --rpc-url "$RPC_URL" >/dev/null
 
 forge build --root "$BENCHMARK_DIR"
@@ -77,8 +69,8 @@ done
 END_BLOCK="$(cast block-number --rpc-url "$RPC_URL")"
 cast rpc --rpc-url "$RPC_URL" anvil_mine 0x40 >/dev/null
 printf 'PONDER_CONTRACT_ADDRESS=%s\nPONDER_END_BLOCK=%s\n' "$CONTRACT_ADDRESS" "$END_BLOCK" >"$DATA_DIR/benchmark.env"
+"${COMPOSE[@]}" logs --timestamps --no-color --no-log-prefix anvil >"$DATA_DIR/anvil.log"
 
-"${COMPOSE[@]}" up -d postgres
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
   "${COMPOSE[@]}" build ponder
 fi
