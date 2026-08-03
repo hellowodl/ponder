@@ -188,6 +188,13 @@ type Buffer = Map<
     }
   >
 >;
+type DeleteBuffer = Map<
+  Table,
+  Map<
+    CacheKey,
+    { key: Record<string, unknown>; metadata: { event: Event | undefined } }
+  >
+>;
 /**
  * Metadata about database access patterns for each event.
  */
@@ -363,6 +370,7 @@ export const createIndexingCache = ({
   const cache: Cache = new Map();
   const insertBuffer: Buffer = new Map();
   const updateBuffer: Buffer = new Map();
+  const deleteBuffer: DeleteBuffer = new Map();
   /** Profiling data about access patterns for each event. */
   const profile: Profile = new Map();
 
@@ -380,6 +388,7 @@ export const createIndexingCache = ({
     });
     insertBuffer.set(table, new Map());
     updateBuffer.set(table, new Map());
+    deleteBuffer.set(table, new Map());
   }
 
   return {
@@ -519,7 +528,30 @@ export const createIndexingCache = ({
       const inInsertBuffer = insertBuffer.get(table)!.delete(ck);
       const inUpdateBuffer = updateBuffer.get(table)!.delete(ck);
 
-      cache.get(table)!.cache.delete(ck);
+      const tableCache = cache.get(table)!;
+      const cacheEntry = tableCache.cache.get(ck);
+
+      // If the cache knows whether the row exists, defer the database write so
+      // that all deletes for this table can be issued in one statement.
+      if (
+        inInsertBuffer ||
+        inUpdateBuffer ||
+        tableCache.isCacheComplete ||
+        tableCache.cache.has(ck)
+      ) {
+        const exists = inInsertBuffer || inUpdateBuffer || cacheEntry != null;
+        tableCache.cache.set(ck, null);
+
+        // An unflushed insert has no database row to delete. An update does.
+        if (exists && inInsertBuffer === false) {
+          deleteBuffer.get(table)!.set(ck, {
+            key: key as Record<string, unknown>,
+            metadata: { event },
+          });
+        }
+
+        return exists;
+      }
 
       const inDb = await qb
         .wrap((db) =>
@@ -527,7 +559,8 @@ export const createIndexingCache = ({
         )
         .then((result) => result.length > 0);
 
-      return inInsertBuffer || inUpdateBuffer || inDb;
+      tableCache.cache.set(ck, null);
+      return inDb;
     },
     async flush({ tableNames } = {}) {
       const context = {
@@ -555,6 +588,44 @@ export const createIndexingCache = ({
 
         const insertValues = Array.from(insertBuffer.get(table)!.values());
         const updateValues = Array.from(updateBuffer.get(table)!.values());
+        const deleteValues = Array.from(deleteBuffer.get(table)!.values());
+
+        if (deleteValues.length > 0) {
+          const endClock = startClock();
+
+          await qb
+            .wrap(
+              (db) =>
+                db
+                  .delete(table)
+                  .where(
+                    or(
+                      ...deleteValues.map(({ key }) =>
+                        getWhereCondition(table, key),
+                      ),
+                    ),
+                  ),
+              context,
+            )
+            .catch((error: Error) => {
+              addErrorMeta(
+                error,
+                `db.delete arguments:\n${prettyPrint(deleteValues[0]!.key, { truncate: false })}`,
+              );
+              if (deleteValues[0]!.metadata.event) {
+                addErrorMeta(
+                  error,
+                  toErrorMeta(deleteValues[0]!.metadata.event!),
+                );
+              }
+              throw error;
+            });
+
+          common.metrics.ponder_indexing_cache_query_duration.observe(
+            { table: getTableName(table), method: "flush" },
+            endClock(),
+          );
+        }
 
         if (insertValues.length > 0) {
           const endClock = startClock();
@@ -688,11 +759,16 @@ export const createIndexingCache = ({
           await new Promise(setImmediate);
         }
 
-        if (insertValues.length > 0 || updateValues.length > 0) {
+        if (
+          insertValues.length > 0 ||
+          updateValues.length > 0 ||
+          deleteValues.length > 0
+        ) {
           common.logger.debug({
             msg: "Wrote database rows",
             table: target,
-            row_count: insertValues.length + updateValues.length,
+            row_count:
+              insertValues.length + updateValues.length + deleteValues.length,
             duration: flushEndClock(),
           });
         }
@@ -711,6 +787,15 @@ export const createIndexingCache = ({
           // Note: pglite must run sequentially
           for (const table of cache.keys()) {
             await flushTable(table);
+          }
+        }
+
+        for (const [table, tableBuffer] of deleteBuffer) {
+          if (
+            tableNames === undefined ||
+            tableNames.has(getTableName(table))
+          ) {
+            tableBuffer.clear();
           }
         }
       } catch (_error) {
@@ -1046,6 +1131,10 @@ export const createIndexingCache = ({
       }
 
       for (const tableBuffer of updateBuffer.values()) {
+        tableBuffer.clear();
+      }
+
+      for (const tableBuffer of deleteBuffer.values()) {
         tableBuffer.clear();
       }
     },
