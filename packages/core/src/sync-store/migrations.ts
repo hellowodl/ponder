@@ -1798,4 +1798,17 @@ GROUP BY fragment_id, chain_id
       });
     },
   },
+  "2026_07_25_0_factory_address_lookup_index": {
+    async up(db) {
+      await db.schema
+        .dropIndex("factory_addresses_factory_id_index")
+        .ifExists()
+        .execute();
+      await db.schema
+        .createIndex("factory_addresses_membership_index")
+        .on("factory_addresses")
+        .columns(["factory_id", "chain_id", "address", "block_number"])
+        .execute();
+    },
+  },
 };

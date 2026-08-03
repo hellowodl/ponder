@@ -244,5 +244,12 @@ export const factoryAddresses = PONDER_SYNC.table(
     blockNumber: t.bigint({ mode: "bigint" }).notNull(),
     address: t.text().$type<Address>().notNull(),
   }),
-  (table) => [index("factory_addresses_factory_id_index").on(table.factoryId)],
+  (table) => [
+    index("factory_addresses_membership_index").on(
+      table.factoryId,
+      table.chainId,
+      table.address,
+      table.blockNumber,
+    ),
+  ],
 );
