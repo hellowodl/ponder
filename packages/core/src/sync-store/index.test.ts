@@ -1000,6 +1000,61 @@ test("getEventBlockData() returns events", async () => {
   expect(blocks).toHaveLength(1);
 });
 
+test("getEventData() only returns transactions and receipts associated with matching logs", async () => {
+  const { syncStore } = await setupDatabaseServices();
+
+  const { address } = await deployErc20({ sender: ALICE });
+  const matching = await mintErc20({
+    erc20: address,
+    to: ALICE,
+    amount: parseEther("1"),
+    sender: ALICE,
+  });
+  const unrelated = await mintErc20({
+    erc20: address,
+    to: BOB,
+    amount: parseEther("1"),
+    sender: ALICE,
+  });
+
+  await syncStore.insertBlocks({
+    blocks: [matching.block, unrelated.block],
+    chainId: 1,
+  });
+  await syncStore.insertTransactions({
+    transactions: [matching.transaction, unrelated.transaction],
+    chainId: 1,
+  });
+  await syncStore.insertTransactionReceipts({
+    transactionReceipts: [
+      matching.transactionReceipt,
+      unrelated.transactionReceipt,
+    ],
+    chainId: 1,
+  });
+  await syncStore.insertLogs({ logs: [matching.log], chainId: 1 });
+
+  const result = await syncStore.getEventData({
+    filters: [{ ...EMPTY_LOG_FILTER, hasTransactionReceipt: true }],
+    fromBlock: 0,
+    toBlock: 100,
+    chainId: 1,
+    limit: 100,
+  });
+
+  expect(result.transactions.map(({ hash }) => hash)).toEqual([
+    matching.transaction.hash,
+  ]);
+  expect(
+    result.transactionReceipts.map(
+      ({ blockNumber, transactionIndex }) => [blockNumber, transactionIndex],
+    ),
+  ).toEqual([
+    [hexToNumber(matching.block.number), matching.transaction.transactionIndex],
+  ]);
+  expect(result.cursor).toBe(100);
+});
+
 test("getFilterBlockRange() merges filter and pagination bounds", () => {
   expect(
     getFilterBlockRange({
