@@ -936,8 +936,28 @@ export const createSyncStore = ({
               BigInt(traceBlockRange.toBlock),
             ),
             or(
-              ...traceFilters.map((filter) => traceFilter(filter)),
-              ...transferFilters.map((filter) => transferFilter(filter)),
+              ...traceFilters.map((filter) =>
+                and(
+                  filterBlockRange(
+                    filter,
+                    PONDER_SYNC.traces.blockNumber,
+                    fromBlock,
+                    toBlock,
+                  ),
+                  traceFilter(filter),
+                ),
+              ),
+              ...transferFilters.map((filter) =>
+                and(
+                  filterBlockRange(
+                    filter,
+                    PONDER_SYNC.traces.blockNumber,
+                    fromBlock,
+                    toBlock,
+                  ),
+                  transferFilter(filter),
+                ),
+              ),
             ),
           ),
         )
@@ -966,7 +986,19 @@ export const createSyncStore = ({
             eq(PONDER_SYNC.logs.chainId, BigInt(chainId)),
             gte(PONDER_SYNC.logs.blockNumber, BigInt(logBlockRange.fromBlock)),
             lte(PONDER_SYNC.logs.blockNumber, BigInt(logBlockRange.toBlock)),
-            or(...logFilters.map((filter) => logFilter(filter))),
+            or(
+              ...logFilters.map((filter) =>
+                and(
+                  filterBlockRange(
+                    filter,
+                    PONDER_SYNC.logs.blockNumber,
+                    fromBlock,
+                    toBlock,
+                  ),
+                  logFilter(filter),
+                ),
+              ),
+            ),
           ),
         )
         .orderBy(
@@ -1525,6 +1557,17 @@ export const getFilterBlockRange = ({
     toBlock: Math.max(...ranges.map((range) => range.toBlock)),
   };
 };
+
+const filterBlockRange = (
+  filter: Pick<Filter, "fromBlock" | "toBlock">,
+  column: PgColumn,
+  fromBlock: number,
+  toBlock: number,
+) =>
+  and(
+    gte(column, BigInt(Math.max(fromBlock, filter.fromBlock ?? fromBlock))),
+    lte(column, BigInt(Math.min(toBlock, filter.toBlock ?? toBlock))),
+  )!;
 
 const isFilterInBlockRange = ({
   filter,
