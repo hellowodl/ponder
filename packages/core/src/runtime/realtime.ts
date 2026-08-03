@@ -10,6 +10,7 @@ import type {
   IndexingBuild,
   SyncBlock,
   SyncBlockHeader,
+  SyncTransaction,
 } from "@/internal/types.js";
 import type { Rpc } from "@/rpc/index.js";
 import {
@@ -55,6 +56,22 @@ export type RealtimeEvent =
     }
   | { type: "reorg"; chain: Chain; checkpoint: string }
   | { type: "finalize"; chain: Chain; checkpoint: string };
+
+const indexTransactions = (transactions: SyncTransaction[]) => {
+  const transactionByHash = new Map<
+    SyncTransaction["hash"],
+    SyncTransaction
+  >();
+
+  for (const transaction of transactions) {
+    // Preserve Array.find() semantics for invalid duplicate hashes.
+    if (transactionByHash.has(transaction.hash) === false) {
+      transactionByHash.set(transaction.hash, transaction);
+    }
+  }
+
+  return transactionByHash;
+};
 
 export async function* getRealtimeEventsOmnichain(params: {
   common: Common;
@@ -170,6 +187,10 @@ export async function* getRealtimeEventsOmnichain(params: {
 
     switch (event.type) {
       case "block": {
+        const transactionByHash =
+          event.traces.length === 0
+            ? undefined
+            : indexTransactions(event.transactions);
         const events = buildEvents({
           eventCallbacks,
           chainId: chain.id,
@@ -186,9 +207,7 @@ export async function* getRealtimeEventsOmnichain(params: {
             syncTraceToInternal({
               trace,
               block: event.block,
-              transaction: event.transactions.find(
-                (t) => t.hash === trace.transactionHash,
-              )!,
+              transaction: transactionByHash!.get(trace.transactionHash)!,
             }),
           ),
           childAddresses,
@@ -432,6 +451,10 @@ export async function* getRealtimeEventsMultichain(params: {
 
     switch (event.type) {
       case "block": {
+        const transactionByHash =
+          event.traces.length === 0
+            ? undefined
+            : indexTransactions(event.transactions);
         const events = buildEvents({
           eventCallbacks,
           chainId: chain.id,
@@ -448,9 +471,7 @@ export async function* getRealtimeEventsMultichain(params: {
             syncTraceToInternal({
               trace,
               block: event.block,
-              transaction: event.transactions.find(
-                (t) => t.hash === trace.transactionHash,
-              )!,
+              transaction: transactionByHash!.get(trace.transactionHash)!,
             }),
           ),
           childAddresses,
@@ -674,6 +695,10 @@ export async function* getRealtimeEventsIsolated(params: {
 
     switch (event.type) {
       case "block": {
+        const transactionByHash =
+          event.traces.length === 0
+            ? undefined
+            : indexTransactions(event.transactions);
         const rawEvents = buildEvents({
           eventCallbacks,
           chainId: chain.id,
@@ -690,9 +715,7 @@ export async function* getRealtimeEventsIsolated(params: {
             syncTraceToInternal({
               trace,
               block: event.block,
-              transaction: event.transactions.find(
-                (t) => t.hash === trace.transactionHash,
-              )!,
+              transaction: transactionByHash!.get(trace.transactionHash)!,
             }),
           ),
           childAddresses: params.childAddresses,
@@ -991,14 +1014,17 @@ export async function handleRealtimeSyncEvent(
             }),
             syncStore.insertTraces({
               traces: finalizedBlocks.flatMap(
-                ({ traces, block, transactions }) =>
-                  traces.map((trace) => ({
+                ({ traces, block, transactions }) => {
+                  if (traces.length === 0) return [];
+                  const transactionByHash = indexTransactions(transactions);
+                  return traces.map((trace) => ({
                     trace,
                     block: block as SyncBlock, // SyncBlock is expected for traces.length !== 0
-                    transaction: transactions.find(
-                      (t) => t.hash === trace.transactionHash,
+                    transaction: transactionByHash.get(
+                      trace.transactionHash,
                     )!,
-                  })),
+                  }));
+                },
               ),
               chainId: params.chain.id,
             }),
